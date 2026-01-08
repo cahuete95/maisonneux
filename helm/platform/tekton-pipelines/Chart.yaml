@@ -1,0 +1,15 @@
+apiVersion: v2
+name: tekton-pipelines
+description: Helm chart containing Tekton pipelines for the cluster
+dependencies:
+  - name: common
+    version: "0.0.1"
+    repository: "file://../../library/common"
+    import-values:
+      - defaults
+    # Other implicit dependencies are installed before this chart by fluxcd :
+    # - tekton-operator
+    # - zot
+    # - external-secrets
+    # - fluxcd
+version: 0.0.1

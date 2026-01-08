@@ -1,0 +1,5 @@
+apiVersion: v2
+name: common
+description: Library Helm chart for common functions
+type: library
+version: 0.0.1

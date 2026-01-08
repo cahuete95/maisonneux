@@ -1,0 +1,32 @@
+exports:
+  defaults:
+    # Common chart parameters which are used by default for any chart importing it
+    # The values defined here are bound to the root values
+    # Following https://github.com/companyinfo/helm-charts/blob/main/charts/helmet/values.yaml 
+
+    storage:
+      persistentClassName: default
+    
+    ingress:
+      domain:
+      externalUrl:
+
+    namespaces:
+      postgresNamespace: postgres
+      mariadbNamespace: mariadb
+      secretsNamespace: external-secrets
+      traefikNamespace: ingress
+
+    database:
+      postgres:
+        clusterName: psql-cluster
+        clusterSecretName: postgres-secrets
+      mariadb:
+        clusterName: mariadb-galera
+        clusterSecretName: mariadb-secrets
+    
+    secretGenerators:
+      databasePassword: db-password-generator
+      password: password
+      secretKey: secret-key
+      apiKey: api-key

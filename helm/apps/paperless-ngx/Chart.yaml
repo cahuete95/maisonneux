@@ -1,0 +1,20 @@
+apiVersion: v2
+name: paperless-ngx
+description: Custom helm wrapper for Paperless-ngx Helm chart
+dependencies:
+  - name: paperless-ngx
+    version: "11.35.10"
+    repository: oci://oci.trueforge.org/truecharts
+    alias: paperless
+  - name: common
+    # renovate: datasource=local-dependency
+    version: "0.0.1"
+    repository: "file://../../library/common"
+    import-values:
+      - defaults
+    # Other implicit dependencies are installed before this chart by fluxcd :
+    # - external-secrets
+    # - cloudnative-pg
+    # - redis
+    # - s3-operator
+version: 0.0.1

@@ -1,0 +1,138 @@
+terraform {
+  required_providers {
+    # see https://registry.terraform.io/providers/hashicorp/helm
+    # see https://github.com/hashicorp/terraform-provider-helm
+    helm = {
+      source  = "hashicorp/helm"
+      version = "3.1.1"
+    }
+    # see https://registry.terraform.io/providers/hashicorp/kubernetes
+    kubernetes = {
+      source  = "hashicorp/kubernetes"
+      version = "3.0.1"
+    }
+    local = {
+      source  = "hashicorp/local"
+      version = "2.6.1"
+    }
+  }
+}
+
+locals {
+  ingress_ports = {
+    web       = var.opnsense_base_port_number + 80
+    websecure = var.opnsense_base_port_number + 443
+  }
+
+  general_config = merge({
+    "environment" = terraform.workspace
+    # s3 stuff
+    "minio_url"           = var.minio_access_url
+    "minio_backup_bucket" = var.minio_backup_bucket
+    # certificate stuff
+    "acme_server_url" = var.use_letsencrypt_production_server ? "https://acme-v02.api.letsencrypt.org/directory" : "https://acme-staging-v02.api.letsencrypt.org/directory"
+    "main_domain"     = var.main_domain
+    "second_domain"   = var.second_domain
+    "auth_subdomain"  = "auth"
+    # postgres stuff
+    "psql_suffix"             = var.cnpg_recovery ? "-temp" : ""
+    "psql_database_namespace" = "postgres"
+    "psql_cluster_name"       = "psql-cluster"
+    # other stuff
+    "gpu_runtime_class"         = var.use_nvidia_gpu ? "nvidia" : "null"
+    "fastdata_storage"          = var.storage.fastdata
+    "git_repo_url"              = local.flux_sync_helm_values.gitRepository.spec.url
+    "git_branch"                = var.flux_git_branch
+    "nfs_server"                = var.truenas_vm_host
+    "patch_dns"                 = !var.is_internet_ingress # Patch only when it's not an ingress
+    "local_dns_server"          = var.is_internet_ingress ? "" : var.local_dns_server
+    "traefik_lb_ip"             = var.k8s_lb_traefik_ip
+    "traefik_web_lb_port"       = local.ingress_ports.web
+    "traefik_websecure_lb_port" = local.ingress_ports.websecure
+    "influxdb_lb_ip"            = var.k8s_lb_influxdb_ip
+    "legacy_vm_ip"              = var.legacy_vm_ip
+    },
+    { for k, v in local.ingress_ports : "main_domain_${k}" => join("", [var.main_domain, (var.is_internet_ingress ? "" : ":${v}")]) },
+    var.second_domain != "" ? { for k, v in local.ingress_ports : "second_domain_${k}" => join("", [var.second_domain, (var.is_internet_ingress ? "" : ":${v}")]) } : {},
+    { for k, v in var.truenas_nfs_paths : "nfs_path_${k}" => v },
+  )
+
+  # flux2 values : https://artifacthub.io/packages/helm/fluxcd-community/flux2?modal=values
+  # flux-sync https://artifacthub.io/packages/helm/fluxcd-community/flux2-sync?modal=values
+  flux_sync_helm_values = {
+    gitRepository = {
+      spec = {
+        url = "${var.flux_git_remote_protocol}://${var.flux_git_remote_domain}:${var.flux_git_remote_port}/${var.flux_git_repository}.git"
+        secretRef = {
+          name = "flux-git-credentials"
+        }
+        ref = {
+          branch = var.flux_git_branch
+        }
+        interval = "1m"
+        ignore   = <<-EOF
+        # Ignore all folders, but include the ones with cluster resources
+        /*
+        # Cluster folders include
+        !/kubernetes/clusters/${terraform.workspace}
+        !/kubernetes/apps/
+        !/kubernetes/core/
+        !/kubernetes/common/
+        !/kubernetes/platform/
+        !/kubernetes/system/
+        # Include helm charts folder as well
+        !/helm/
+        # Remove flux-system as well
+        kubernetes/clusters/**/flux-system/"
+        EOF
+      }
+    }
+    kustomization = {
+      spec = {
+        prune = true
+        force = true
+        path  = "./kubernetes/clusters/${terraform.workspace}"
+      }
+    }
+  }
+  fluxcd_helm_values = {
+    // Increase concurrent reconciliations for fluxcd controllers
+    kustomizeController = {
+      container = {
+        additionalArgs = ["--concurrent=15", "--concurrent-ssa=15"]
+      }
+    }
+    helmController = {
+      container = {
+        additionalArgs = ["--concurrent=15"]
+      }
+    }
+  }
+}
+
+# example from https://github.com/fluxcd/terraform-provider-flux/blob/main/examples/helm-install/main.tf
+resource "helm_release" "fluxcd" {
+  repository      = "https://fluxcd-community.github.io/helm-charts"
+  chart           = "flux2"
+  version         = "2.17.2"
+  name            = "flux2"
+  namespace       = "flux-system"
+  upgrade_install = true
+  values          = [yamlencode(local.fluxcd_helm_values)]
+
+  depends_on = [kubernetes_secret_v1.flux_git_credentials]
+}
+
+resource "helm_release" "fluxcd_sync" {
+  repository = "https://fluxcd-community.github.io/helm-charts"
+  chart      = "flux2-sync"
+  version    = "1.14.1"
+
+  # Note: Do not change the name or namespace of this resource. The below mimics the behaviour of "flux bootstrap".
+  name            = "flux-system"
+  namespace       = "flux-system"
+  upgrade_install = true
+
+  values     = [yamlencode(local.flux_sync_helm_values)]
+  depends_on = [helm_release.fluxcd]
+}

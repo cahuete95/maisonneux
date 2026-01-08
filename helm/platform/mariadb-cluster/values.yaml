@@ -1,0 +1,8 @@
+storage:
+  size: 1Gi
+
+mariadb:
+  enableAntiAffinity: true
+  image:
+    repository: docker-registry3.mariadb.com/mariadb-operator/mariadb-operator
+    tag: 25.10.3

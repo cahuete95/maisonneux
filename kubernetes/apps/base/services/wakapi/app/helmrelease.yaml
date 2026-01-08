@@ -1,0 +1,137 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fluxcd-community/flux2-schemas/refs/heads/main/helmrelease-helm-v2.json
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: wakapi
+spec:
+  releaseName: wakapi
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+  interval: 50m
+  install:
+    createNamespace: true
+    remediation:
+      retries: 3
+  values:
+    controllers:
+      wakapi:
+        annotations:
+          # Reload pod on secret/cm change. As we use external secrets with valuesfrom (so not mounted in the deployment), we need to tell which resources to watch
+          secret.reloader.stakater.com/reload: "${SECRET_KEY_NAME},${APP}-db-creds"
+        type: deployment
+        strategy: RollingUpdate
+        rollingUpdate:
+          maxUnavailable: 0
+          maxSurge: 1
+        pod:
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            fsGroup: 1000
+            fsGroupChangePolicy: OnRootMismatch
+        containers:
+          main:
+            securityContext:
+              capabilities:
+                drop:
+                  - ALL
+            image:
+              repository: ghcr.io/muety/wakapi
+              tag: 2.17.0@sha256:c75fd26fb3265eb5325ac46ef7e0c954becdc76db3291f449840b7d04dfcec3a
+              pullPolicy: IfNotPresent
+            env:
+              - name: ENVIRONMENT
+                value: prod
+              - name: WAKAPI_PORT
+                value: "3000"
+              - name: WAKAPI_PUBLIC_URL
+                value: "https://${SUBDOMAIN}.${DOMAIN_WEBSECURE}"
+              - name: WAKAPI_ALLOW_SIGNUP
+                value: "false"
+              - name: WAKAPI_EXPORT_METRICS
+                value: "false"
+              - name: WAKAPI_INSECURE_COOKIES
+                value: "false" # You need to set this to 'true' when on localhost
+              - name: WAKAPI_PASSWORD_SALT
+                valueFrom:
+                  secretKeyRef:
+                    name: ${SECRET_KEY_NAME}
+                    key: secretKey
+              - name: WAKAPI_DB_USER
+                valueFrom:
+                  secretKeyRef:
+                    name: ${APP}-db-creds
+                    key: username
+              - name: WAKAPI_DB_PASSWORD
+                valueFrom:
+                  secretKeyRef:
+                    name: ${APP}-db-creds
+                    key: password
+              - name: WAKAPI_DB_HOST
+                valueFrom:
+                  secretKeyRef:
+                    name: ${APP}-db-creds
+                    key: host
+              - name: WAKAPI_DB_PORT
+                value: "5432"
+              - name: WAKAPI_DB_TYPE
+                value: postgres
+              - name: WAKAPI_DB_NAME
+                valueFrom:
+                  secretKeyRef:
+                    name: ${APP}-db-creds
+                    key: dbname
+              # Set wakapi mail settings
+              - name: WAKAPI_MAIL_ENABLED
+                value: "false"
+            resources:
+              requests:
+                cpu: 100m
+                memory: 75Mi
+              limits:
+                cpu: 500m
+                memory: 200Mi
+            ports:
+              - containerPort: 3000
+                name: http
+                protocol: TCP
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  initialDelaySeconds: 5
+                  periodSeconds: 10
+                  timeoutSeconds: 5
+                  failureThreshold: 3
+                  httpGet:
+                    path: /api/health
+                    port: 3000
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  initialDelaySeconds: 5
+                  periodSeconds: 10
+                  timeoutSeconds: 5
+                  failureThreshold: 3
+                  httpGet:
+                    path: /api/health
+                    port: 3000
+
+    service:
+      main:
+        controller: wakapi
+        ports:
+          http:
+            port: 3000
+
+    persistence:
+      data:
+        type: emptyDir
+        globalMounts:
+          - subPath: data
+            path: /data

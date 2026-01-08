@@ -1,0 +1,664 @@
+version: "3.9"
+services:
+  # SWAG - Nginx docker container (+ many things)
+  # swag:
+  #   image: linuxserver/swag:latest
+  #   container_name: SWAG
+  #   networks:
+  #     proxy_network:
+  #       ipv4_address: 172.18.1.2
+  #   volumes:
+  #     - ${CONFIG_FOLDER}/SWAG:/config
+  #     - /etc/localtime:/etc/localtime:ro
+  #     - ${CONFIG_FOLDER}/Tautulli/newsletters:/newsletter
+  #   ports:
+  #     - 443:443/tcp
+  #     - 80:80/tcp
+  #   environment:
+  #     - URL=${DOMAIN_NAME}
+  #     - PUID=${USERID}
+  #     - PGID=${GROUPID}
+  #     - TZ=${TIMEZONE}
+  #     - DNSPLUGIN=ovh
+  #     - VALIDATION=dns
+  #     - ONLY_SUBDOMAINS=false
+  #     - SUBDOMAINS=wildcard
+  #   cap_add:
+  #     - NET_ADMIN
+  #   restart: unless-stopped
+  # Traefik - Reverse proxy
+  traefik:
+    image: traefik:v2
+    container_name: traefik
+    networks:
+      - proxy_network
+      - auth_network
+      - monit_network
+      - docker_sock_network
+    volumes:
+      # - /run/user/6969/docker.sock:/var/run/docker.sock:ro
+      - ${CONFIG_FOLDER}/traefik/config:/config
+      - ${CONFIG_FOLDER}/traefik/certificates:/letsencrypt
+      - ${LOGS_FOLDER}/traefik:/logs
+    ports:
+      # Dashboard, only exposed on this interface if api.insecure=true
+      # - 0.0.0.0:18080:8080
+      # 80/443 exposed on the server for port forwarding
+      # - 0.0.0.0:80:80
+      - target: 80
+        published: 80
+        protocol: tcp
+        mode: host
+      # - 0.0.0.0:443:443
+      - target: 443
+        published: 443
+        protocol: tcp
+        mode: host
+    security_opt:
+      - "no-new-privileges:true"
+    command:
+      - "--api=true"
+      - "--api.dashboard=true"
+      - "--global.sendAnonymousUsage=false"
+      # Ping for healthchecks
+      - "--ping=true"
+      - "--ping.manualRouting=false"
+      # Logs
+      - "--log.level=INFO"
+      - "--log.filePath=/logs/traefik.log"
+      - "--accesslog=true"
+      - "--accesslog.filepath=/logs/access.log"
+      - "--accesslog.bufferingsize=100"
+      - "--serversTransport.insecureSkipVerify=true"
+      # - "--api.insecure=true" # Only for testing purposes, will expose the dashboard on the port 8080
+      # Metrics
+      - "--metrics.influxDB2.address=http://influxdb:8086"
+      - "--metrics.influxDB2.addEntryPointsLabels=true"
+      - "--metrics.influxDB2.addRoutersLabels=true"
+      - "--metrics.influxDB2.addServicesLabels=true"
+      - "--metrics.influxDB2.pushInterval=60s"
+      - "--metrics.influxDB2.token=${INFLUX_TRAEFIK_TOKEN}"
+      - "--metrics.influxDB2.org=${INFLUX_TRAEFIK_ORG}"
+      - "--metrics.influxDB2.bucket=${INFLUX_TRAEFIK_DB}"
+      # Enabling theme plugin
+      - "--experimental.plugins.theme-park.modulename=github.com/packruler/traefik-themepark"
+      - "--experimental.plugins.theme-park.version=v1.1.0"
+      # Providers
+      - "--providers.file.directory=/config"
+      - "--providers.file.watch=true"
+      - "--providers.docker=true"
+      - "--providers.docker.endpoint=tcp://socket-proxy:2375" # unix:///var/run/docker.sock
+      - "--providers.docker.exposedByDefault=false"
+      - "--providers.docker.network=proxy_network"
+      # HTTP to HTTPS redirection
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.web.http.redirections.entryPoint.to=websecure"
+      - "--entrypoints.web.http.redirections.entryPoint.scheme=https"
+      - "--entrypoints.web.http.redirections.entryPoint.priority=1000" # Higher priority than any rule per default to redirect everything to https. If no redirection is required, put a higher priority to the rule.
+      - "--entrypoints.websecure.address=:443"
+      # Crowdsec on entrypoints (defined in file)
+      - "--entrypoints.web.http.middlewares=crowdsec-bouncer@file"
+      - "--entrypoints.websecure.http.middlewares=crowdsec-bouncer@file"
+      # Certificate challenge
+      - "--certificatesresolvers.letsencrypt.acme.dnschallenge=true"
+      - "--certificatesresolvers.letsencrypt.acme.dnschallenge.provider=ovh"
+      - "--certificatesresolvers.letsencrypt.acme.dnschallenge.delayBeforeCheck=90"
+      - "--certificatesresolvers.letsencrypt.acme.email=${EMAIL}"
+      - "--certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json"
+      # - "--certificatesresolvers.letsencrypt.acme.caServer=https://acme-staging-v02.api.letsencrypt.org/directory" # Only for testing
+    environment:
+      # Edit this accordingly to the domain provider (since my domain is given by OVH, then )
+      # For OVH : https://www.grottedubarbu.fr/traefik-dns-challenge-ovh/
+      - OVH_ENDPOINT=${OVH_ENDPOINT}
+      - OVH_APPLICATION_KEY=${OVH_APPLICATION_KEY}
+      - OVH_APPLICATION_SECRET=${OVH_APPLICATION_SECRET}
+      - OVH_CONSUMER_KEY=${OVH_CONSUMER_KEY}
+    labels:
+      - "traefik.enable=true"
+      ## Traefik Interface
+      # HTTP Routers
+      - "traefik.http.routers.traefik-rtr.entrypoints=websecure"
+      - "traefik.http.routers.traefik-rtr.rule=Host(`traefik.${DOMAIN_NAME}`) && (PathPrefix(`/api`) || PathPrefix(`/dashboard`))"
+      - "traefik.http.routers.traefik-rtr.tls=true"
+      # Certificate generation for the entire server is made here
+      - "traefik.http.routers.traefik-rtr.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.traefik-rtr.tls.domains[0].main=${DOMAIN_NAME}"
+      - "traefik.http.routers.traefik-rtr.tls.domains[0].sans=*.${DOMAIN_NAME}"
+
+      - "traefik.http.routers.traefik-rtr.tls.options=tls-opts@file"
+      - "traefik.http.routers.traefik-rtr.middlewares=chain-forwardauth@docker"
+      # API service
+      - "traefik.http.routers.traefik-rtr.service=api@internal"
+      ## Healthcheck/ping
+      # - "traefik.http.routers.ping.rule=Host(`traefik.$DOMAINNAME_SHB`) && Path(`/ping`)"
+      # - "traefik.http.routers.ping.tls=true"
+      # - "traefik.http.routers.ping.service=ping@internal"
+      ## Middleware chains
+      - "traefik.http.middlewares.chain-forwardauth.chain.middlewares=secureheaders-mw,authentik-mw" # ratelimit-mw,compress-mw
+      - "traefik.http.middlewares.chain-forwardauth-plex.chain.middlewares=secureheaders-mw,authentik-plex-mw"
+      - "traefik.http.middlewares.chain-noauth.chain.middlewares=secureheaders-mw"
+      ## Middlewares definition
+      ## Authentik (plex auth) - Cookie generation directly in authentik + allows basic auth login with the Authorization header
+      - "traefik.http.middlewares.authentik-plex-mw.forwardauth.address=http://authentik_server:9000/outpost.goauthentik.io/auth/traefik"
+      - "traefik.http.middlewares.authentik-plex-mw.forwardauth.trustForwardHeader=true"
+      - "traefik.http.middlewares.authentik-plex-mw.forwardauth.authResponseHeaders=Cookie,Authorization,X-authentik-username,X-authentik-groups,X-authentik-email,X-authentik-name,X-authentik-uid,X-authentik-jwt,X-authentik-meta-jwks,X-authentik-meta-outpost,X-authentik-meta-provider,X-authentik-meta-app,X-authentik-meta-version"
+      ## Authentik (auth) - No cookie here, also to allow Proxy Auth in Organizr
+      - "traefik.http.middlewares.authentik-mw.forwardauth.address=http://authentik_server:9000/outpost.goauthentik.io/auth/traefik"
+      - "traefik.http.middlewares.authentik-mw.forwardauth.trustForwardHeader=true"
+      - "traefik.http.middlewares.authentik-mw.forwardauth.authResponseHeaders=X-authentik-username,X-authentik-groups,X-authentik-email,X-authentik-name,X-authentik-uid,X-authentik-jwt,X-authentik-meta-jwks,X-authentik-meta-outpost,X-authentik-meta-provider,X-authentik-meta-app,X-authentik-meta-version"
+      ## Rate limit
+      - "traefik.http.middlewares.ratelimit-mw.ratelimit.average=200"
+      - "traefik.http.middlewares.ratelimit-mw.ratelimit.burst=100"
+      ## Compress
+      - "traefik.http.middlewares.compress-mw.compress=true"
+      ## Local services routing only
+      - "traefik.http.middlewares.local-ip-mw.ipallowlist.sourcerange=192.168.1.254/32,10.0.0.1/16"
+      ## Secure headers
+      - "traefik.http.middlewares.secureheaders-mw.headers.accessControlAllowMethods=GET,OPTIONS,PUT"
+      - "traefik.http.middlewares.secureheaders-mw.headers.accessControlAllowOriginListRegex=https://([a-z]*\\.)?${DOMAIN_NAME}"
+      - "traefik.http.middlewares.secureheaders-mw.headers.addVaryHeader=true"
+      - "traefik.http.middlewares.secureheaders-mw.headers.accessControlMaxAge=100"
+      - "traefik.http.middlewares.secureheaders-mw.headers.hostsProxyHeaders=X-Forwarded-Host"
+      - "traefik.http.middlewares.secureheaders-mw.headers.stsSeconds=63072000"
+      - "traefik.http.middlewares.secureheaders-mw.headers.stsIncludeSubdomains=true"
+      - "traefik.http.middlewares.secureheaders-mw.headers.stsPreload=true"
+      - "traefik.http.middlewares.secureheaders-mw.headers.forceSTSHeader=true"
+      # - "traefik.http.middlewares.secureheaders-mw.headers.customFrameOptionsValue=allow-from https://${DOMAIN_NAME}"
+      - "traefik.http.middlewares.secureheaders-mw.headers.contentSecurityPolicy=frame-ancestors 'self' ${DOMAIN_NAME} *.${DOMAIN_NAME}"
+      - "traefik.http.middlewares.secureheaders-mw.headers.contentTypeNosniff=true"
+      - "traefik.http.middlewares.secureheaders-mw.headers.browserXssFilter=true"
+      - "traefik.http.middlewares.secureheaders-mw.headers.referrerPolicy=strict-origin"
+      - "traefik.http.middlewares.secureheaders-mw.headers.permissionsPolicy=camera=(), microphone=(), geolocation=(), payment=(), usb=(), vr=()"
+      - "traefik.http.middlewares.secureheaders-mw.headers.customResponseHeaders.X-Robots-Tag=none,noarchive,nosnippet,notranslate,noimageindex,"
+      - "traefik.http.middlewares.secureheaders-mw.headers.customResponseHeaders.server="
+    # For Plex : https://www.reddit.com/r/Traefik/comments/dc2pn7/how_to_direct_traefik_v2_to_nondocker_services/
+    depends_on:
+      - socket-proxy
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 30s
+      retries: 3
+      timeout: 10s
+    restart: always
+
+  adguard:
+    image: adguard/adguardhome:latest
+    container_name: adguard
+    networks:
+      - proxy_network
+    volumes:
+      - ${CONFIG_FOLDER}/adguard/work:/opt/adguardhome/work
+      - ${CONFIG_FOLDER}/adguard/conf:/opt/adguardhome/conf
+    ports:
+      # Setup
+      - 3050:3000
+      # Web
+      - 3051:80
+      # DNS
+      - 0.0.0.0:53:53/udp
+    labels:
+      #   - "traefik.enable=true"
+      #   ## HTTP Router
+      #   - "traefik.http.routers.theme-park-rtr.priority=150"
+      #   - "traefik.http.routers.theme-park-rtr.entrypoints=websecure"
+      #   - "traefik.http.routers.theme-park-rtr.rule=Host(`ads.${DOMAIN_NAME}`)"
+      #   - "traefik.http.routers.theme-park-rtr.tls=true"
+      # #   - "traefik.http.routers.theme-park-rtr.tls.certresolver=letsencrypt"
+      #   - "traefik.http.routers.theme-park-rtr.tls.options=tls-opts@file"
+      #   ## Middlewares
+      #   - "traefik.http.routers.theme-park-rtr.middlewares=chain-noauth@docker"
+      #   ## HTTP Services
+      #   - "traefik.http.routers.theme-park-rtr.service=theme-park-svc"
+      #   - "traefik.http.services.theme-park-svc.loadbalancer.server.port=3000"
+      # Homepage config
+      - "homepage.group=Infrastructure"
+      - "homepage.weight=10"
+      - "homepage.name=Adguard"
+      - "homepage.icon=adguard-home.png"
+      - "homepage.href=http://10.0.0.1:3051"
+      - "homepage.description=DNS and Ad blocker"
+      - "homepage.widget.type=adguard"
+      - "homepage.widget.url=http://adguard:80"
+      - "homepage.widget.username=${ADGUARD_USER}"
+      - "homepage.widget.password=${ADGUARD_PASSWORD}"
+    healthcheck:
+      test: ["CMD-SHELL", "/bin/netstat -pant | /bin/grep -c 53 || exit 1"]
+      interval: 45s
+      timeout: 30s
+      retries: 3
+    restart: unless-stopped
+
+  authentik-server:
+    image: ghcr.io/goauthentik/server:latest
+    container_name: authentik_server
+    networks:
+      - proxy_network
+      - auth_network
+    command: server
+    environment:
+      - AUTHENTIK_SECRET_KEY=${AUTHENTIK_SECRET_KEY}
+      - AUTHENTIK_REDIS__DB=1
+      - AUTHENTIK_REDIS__HOST=redis_authentik
+      - AUTHENTIK_POSTGRESQL__HOST=postgres_authentik
+      - AUTHENTIK_POSTGRESQL__USER=${AUTHENTIK_DB_USER}
+      - AUTHENTIK_POSTGRESQL__NAME=${AUTHENTIK_DB}
+      - AUTHENTIK_POSTGRESQL__PASSWORD=${AUTHENTIK_DB_PASS}
+      - AUTHENTIK_AUTHENTIK__GEOIP=/geoip/GeoLite2-City.mmdb
+      - AUTHENTIK_ERROR_REPORTING__ENABLED=false
+      - AUTHENTIK_DISABLE_STARTUP_ANALYTICS=true
+      - AUTHENTIK_LOG_LEVEL=info # If a specific log level is needed
+      - AUTHENTIK_HOST=https://auth.${DOMAIN_NAME}
+      - AUTHENTIK_HOST_BROWSER=https://auth.${DOMAIN_NAME}
+      - AUTHENTIK_OUTPOSTS__DISCOVER=false
+      # AUTHENTIK_INSECURE: "true"
+    volumes:
+      - ${CONFIG_FOLDER}/authentik/media:/media
+      - ${CONFIG_FOLDER}/authentik/custom-templates:/templates
+      - ${CONFIG_FOLDER}/authentik/geoip:/geoip
+    # env_file:
+    #   - stack.env
+    labels:
+      - "traefik.enable=true"
+      # HTTP Routers
+      # This one might require an additional CNAME mapping to your domain name (if using OVH)
+      - "traefik.http.routers.authentik.rule=Host(`auth.${DOMAIN_NAME}`) || (Host(`${DOMAIN_NAME}`) || HostRegexp(`{subdomain:[a-z0-9]+}.${DOMAIN_NAME}`)) && PathPrefix(`/outpost.goauthentik.io/`)"
+      - "traefik.http.routers.authentik.entrypoints=websecure"
+      - "traefik.http.routers.authentik.tls=true"
+      # - "traefik.http.routers.authentik.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.authentik.tls.options=tls-opts@file"
+      - "traefik.http.routers.authentik.service=authentik-svc"
+      - "traefik.http.routers.authentik.middlewares=chain-noauth@docker"
+      # Service
+      - "traefik.http.services.authentik-svc.loadbalancer.server.port=9000"
+      # Homepage config
+      - "homepage.group=Infrastructure"
+      - "homepage.weight=5"
+      - "homepage.name=Authentik"
+      - "homepage.icon=authentik.png"
+      - "homepage.href=https://auth.${DOMAIN_NAME}"
+      - "homepage.description=Identity provider"
+      - "homepage.widget.type=authentik"
+      - "homepage.widget.url=https://auth.${DOMAIN_NAME}"
+      - "homepage.widget.key=${AUTHENTIK_API_KEY}"
+    ports:
+      - 9080:9000
+    depends_on:
+      - authentik-db
+      - authentik-redis
+    restart: unless-stopped
+
+  authentik-worker:
+    image: ghcr.io/goauthentik/server:latest
+    container_name: authentik_worker
+    networks:
+      - auth_network
+    command: worker
+    environment:
+      - AUTHENTIK_SECRET_KEY=${AUTHENTIK_SECRET_KEY}
+      - AUTHENTIK_REDIS__DB=1
+      - AUTHENTIK_REDIS__HOST=redis_authentik
+      - AUTHENTIK_POSTGRESQL__HOST=postgres_authentik
+      - AUTHENTIK_POSTGRESQL__USER=${AUTHENTIK_DB_USER}
+      - AUTHENTIK_POSTGRESQL__NAME=${AUTHENTIK_DB}
+      - AUTHENTIK_POSTGRESQL__PASSWORD=${AUTHENTIK_DB_PASS}
+      - AUTHENTIK_AUTHENTIK__GEOIP=/geoip/GeoLite2-City.mmdb
+      - AUTHENTIK_ERROR_REPORTING__ENABLED=false
+      - AUTHENTIK_DISABLE_STARTUP_ANALYTICS=true
+      - AUTHENTIK_LOG_LEVEL=info
+      - AUTHENTIK_OUTPOSTS__DISCOVER=false
+    # user: root
+    volumes:
+      - ${CONFIG_FOLDER}/authentik/media:/media
+      - ${CONFIG_FOLDER}/authentik/certs:/certs
+      # - /run/user/6969/docker.sock:/var/run/docker.sock:ro
+      - ${CONFIG_FOLDER}/authentik/custom-templates:/templates
+      - ${CONFIG_FOLDER}/authentik/geoip:/geoip
+    # env_file:
+    #   - stack.env
+    depends_on:
+      - authentik-db
+      - authentik-redis
+    restart: unless-stopped
+
+  authentik-db:
+    image: postgres:12-alpine
+    container_name: postgres_authentik
+    networks:
+      - auth_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d $${POSTGRES_DB} -U $${POSTGRES_USER}"]
+      interval: 30s
+      retries: 5
+      timeout: 5s
+    restart: unless-stopped
+    volumes:
+      - ${CONFIG_FOLDER}/authentik/database:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_PASSWORD=${AUTHENTIK_DB_PASS}
+      - POSTGRES_USER=${AUTHENTIK_DB_USER}
+      - POSTGRES_DB=${AUTHENTIK_DB}
+    # env_file:
+    #   - stack.env
+
+  authentik-redis:
+    image: redis:alpine
+    container_name: redis_authentik
+    networks:
+      - auth_network
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep PONG"]
+      interval: 30s
+      retries: 5
+      timeout: 3s
+    volumes:
+      - ${CONFIG_FOLDER}/authentik/redis:/data
+    restart: unless-stopped
+
+  authentik-geoip:
+    image: maxmindinc/geoipupdate:latest
+    container_name: geoip_authentik
+    networks:
+      - auth_network
+    volumes:
+      - ${CONFIG_FOLDER}/authentik/geoip:/usr/share/GeoIP
+    environment:
+      - GEOIPUPDATE_EDITION_IDS=GeoLite2-City
+      - GEOIPUPDATE_FREQUENCY=8
+      - GEOIPUPDATE_ACCOUNT_ID=${GEOIPUPDATE_ACCOUNT_ID}
+      - GEOIPUPDATE_LICENSE_KEY=${GEOIPUPDATE_LICENSE_KEY}
+    # env_file:
+    #   - stack.env
+    restart: unless-stopped
+
+  organizr:
+    image: organizr/organizr:latest
+    container_name: organizr
+    networks:
+      - proxy_network
+    volumes:
+      - ${CONFIG_FOLDER}/organizr:/config
+      # - /etc/localtime:/etc/localtime:ro
+      # - ${CONFIG_FOLDER}/Tautulli/newsletters:/newsletter # For tautulli newsletters, needs fix
+    ports:
+      #   - 443:443/tcp
+      - 0.0.0.0:4080:80/tcp
+    environment:
+      - branch=v2-master
+      - fpm=false
+      - PUID=${USERID}
+      - PGID=${GROUPID}
+    labels:
+      # https://github.com/causefx/Organizr/issues/1240
+      - "traefik.enable=true"
+      ## HTTP Router
+      - "traefik.http.routers.organizr-rtr.priority=100"
+      - "traefik.http.routers.organizr-rtr.entrypoints=websecure"
+      - "traefik.http.routers.organizr-rtr.rule=Host(`${DOMAIN_NAME}`)" #, `www.${DOMAIN_NAME}`)"
+      - "traefik.http.routers.organizr-rtr.tls=true"
+      # - "traefik.http.routers.organizr-rtr.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.organizr-rtr.tls.options=tls-opts@file"
+      ## Middlewares
+      - "traefik.http.routers.organizr-rtr.middlewares=chain-forwardauth@docker,organizr-theme@docker"
+      ## HTTP Services
+      - "traefik.http.routers.organizr-rtr.service=organizr-svc"
+      - "traefik.http.services.organizr-svc.loadbalancer.server.port=80"
+      - "traefik.http.services.organizr-svc.loadbalancer.passHostHeader=true"
+    restart: unless-stopped
+  # Theme.park - Theme suite for docker services
+  theme-park:
+    image: ghcr.io/themepark-dev/theme.park:develop
+    container_name: theme-park
+    networks:
+      - proxy_network
+    environment:
+      - PUID=${USERID}
+      - PGID=${GROUPID}
+      - TZ=${TIMEZONE}
+      - TP_URLBASE=themepark #optional, to be reachable with domain.com/themepark
+    volumes:
+      - ${CONFIG_FOLDER}/themepark:/config #optional
+    # ports:
+    #   - 8080:80
+    #   - 4443:443
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:80 > /dev/null || exit 1"]
+      interval: 30s
+      retries: 3
+      timeout: 10s
+    labels:
+      - "traefik.enable=true"
+      ## HTTP Router
+      - "traefik.http.routers.theme-park-rtr.priority=150"
+      - "traefik.http.routers.theme-park-rtr.entrypoints=websecure"
+      - "traefik.http.routers.theme-park-rtr.rule=Host(`${DOMAIN_NAME}`) && PathPrefix(`/themepark`)"
+      - "traefik.http.routers.theme-park-rtr.tls=true"
+      # - "traefik.http.routers.theme-park-rtr.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.theme-park-rtr.tls.options=tls-opts@file"
+      ## Middlewares
+      - "traefik.http.routers.theme-park-rtr.middlewares=chain-noauth@docker"
+      ## HTTP Services
+      - "traefik.http.routers.theme-park-rtr.service=theme-park-svc"
+      - "traefik.http.services.theme-park-svc.loadbalancer.server.port=80"
+      # Theme middlewares
+      ## Organizr
+      - "traefik.http.middlewares.organizr-theme.plugin.theme-park.app=organizr"
+      - "traefik.http.middlewares.organizr-theme.plugin.theme-park.theme=${APP_THEME}"
+      - "traefik.http.middlewares.organizr-theme.plugin.theme-park.baseUrl=https://${DOMAIN_NAME}/themepark"
+      ## Sonarr
+      - "traefik.http.middlewares.sonarr-theme.plugin.theme-park.app=sonarr"
+      - "traefik.http.middlewares.sonarr-theme.plugin.theme-park.theme=${APP_THEME}"
+      - "traefik.http.middlewares.sonarr-theme.plugin.theme-park.baseUrl=https://${DOMAIN_NAME}/themepark"
+      ## Radarr
+      - "traefik.http.middlewares.radarr-theme.plugin.theme-park.app=radarr"
+      - "traefik.http.middlewares.radarr-theme.plugin.theme-park.theme=${APP_THEME}"
+      - "traefik.http.middlewares.radarr-theme.plugin.theme-park.baseUrl=https://${DOMAIN_NAME}/themepark"
+      ## Lidarr
+      - "traefik.http.middlewares.lidarr-theme.plugin.theme-park.app=lidarr"
+      - "traefik.http.middlewares.lidarr-theme.plugin.theme-park.theme=${APP_THEME}"
+      - "traefik.http.middlewares.lidarr-theme.plugin.theme-park.baseUrl=https://${DOMAIN_NAME}/themepark"
+      ## Prowlarr
+      - "traefik.http.middlewares.prowlarr-theme.plugin.theme-park.app=prowlarr"
+      - "traefik.http.middlewares.prowlarr-theme.plugin.theme-park.theme=${APP_THEME}"
+      - "traefik.http.middlewares.prowlarr-theme.plugin.theme-park.baseUrl=https://${DOMAIN_NAME}/themepark"
+      ## Tautulli
+      - "traefik.http.middlewares.tautulli-theme.plugin.theme-park.app=tautulli"
+      - "traefik.http.middlewares.tautulli-theme.plugin.theme-park.theme=${APP_THEME}"
+      - "traefik.http.middlewares.tautulli-theme.plugin.theme-park.baseUrl=https://${DOMAIN_NAME}/themepark"
+      ## Plex
+      - "traefik.http.middlewares.plex-theme.plugin.theme-park.app=plex"
+      - "traefik.http.middlewares.plex-theme.plugin.theme-park.theme=${APP_THEME}"
+      - "traefik.http.middlewares.plex-theme.plugin.theme-park.baseUrl=https://${DOMAIN_NAME}/themepark"
+    restart: unless-stopped
+  # Homepage - Homepage for administration
+  homepage:
+    image: ghcr.io/gethomepage/homepage:latest
+    container_name: homepage
+    networks:
+      - proxy_network
+      - docker_sock_network
+    volumes:
+      - ${CONFIG_FOLDER}/homepage:/app/config # Make sure your local config directory exists
+      # - /var/run/docker.sock:/var/run/docker.sock:ro # (optional) For docker integrations
+      - /mnt:/disks:ro
+    environment:
+      - PUID=${USERID}
+      - PGID=${GROUPID}
+    labels:
+      - "traefik.enable=true"
+      ## HTTP Router
+      - "traefik.http.routers.homepage-rtr.entrypoints=websecure"
+      - "traefik.http.routers.homepage-rtr.rule=Host(`home.${DOMAIN_NAME}`)"
+      - "traefik.http.routers.homepage-rtr.tls=true"
+      - "traefik.http.routers.homepage-rtr.tls.options=tls-opts@file"
+      ## Middlewares
+      # Only expose this to intranet
+      - "traefik.http.routers.homepage-rtr.middlewares=local-ip-mw@docker,chain-forwardauth@docker"
+      ## HTTP Services
+      - "traefik.http.routers.homepage-rtr.service=homepage-svc"
+      - "traefik.http.services.homepage-svc.loadbalancer.server.port=3000"
+    restart: unless-stopped
+  # Docker Socket Proxy
+  socket-proxy:
+    container_name: socket-proxy
+    image: ghcr.io/tecnativa/docker-socket-proxy:latest
+    networks:
+      - docker_sock_network
+    # privileged: true # true for VM. False for unprivileged LXC container.
+    ports:
+      # Exposed internally, to make it available to metrics collecter like Telegraf, which are installed directly on the server
+      - "127.0.0.1:2375:2375"
+    volumes:
+      - "/var/run/docker.sock:/var/run/docker.sock"
+    environment:
+      - LOG_LEVEL=info # debug,info,notice,warning,err,crit,alert,emerg
+      ## Variables match the URL prefix (i.e. AUTH blocks access to /auth/* parts of the API, etc.).
+      # 0 to revoke access.
+      # 1 to grant access.
+      ## Granted by Default
+      - EVENTS=1
+      - PING=1
+      - VERSION=1
+      ## Revoked by Default
+      # Security critical
+      - AUTH=0
+      - SECRETS=0
+      - POST=1 # Watchtower, Ofelia
+      # Not always needed
+      - BUILD=0
+      - COMMIT=0
+      - CONFIGS=0
+      - CONTAINERS=1 # Traefik, portainer, etc., Homepage
+      - DISTRIBUTION=0
+      - EXEC=1 # Ofelia
+      - IMAGES=1 # Portainer
+      - INFO=1 # Portainer
+      - NETWORKS=1 # Portainer
+      - NODES=0
+      - PLUGINS=0
+      - SERVICES=1 # Portainer
+      - SESSION=0
+      - SWARM=0
+      - SYSTEM=0
+      - TASKS=1 # Portainer
+      - VOLUMES=1 # Portainer
+    healthcheck:
+      test: ["CMD", "nc", "-vzn", "localhost", "2375"]
+      interval: 30s
+      retries: 3
+      timeout: 10s
+    restart: unless-stopped
+  # CrowdSec - Open-source & collaborative security IPS
+  crowdsec:
+    image: ghcr.io/crowdsecurity/crowdsec:latest
+    container_name: crowdsec
+    networks:
+      - proxy_network
+      - docker_sock_network
+    environment:
+      - COLLECTIONS=crowdsecurity/traefik
+        crowdsecurity/http-cve
+        crowdsecurity/whitelist-good-actors
+        crowdsecurity/iptables crowdsecurity/linux
+        crowdsecurity/nginx crowdsecurity/sshd
+        LePresidente/grafana LePresidente/gitea
+        Dominic-Wagner/vaultwarden firix/authentik
+        LePresidente/adguardhome timokoessler/uptime-kuma
+        gauth-fr/immich
+      - PUID=${USERID}
+      - GID=${GROUPID}
+
+      # Gitea : https://hub.crowdsec.net/author/LePresidente/collections/gitea
+      # Grafana: https://hub.crowdsec.net/author/LePresidente/collections/grafana
+      # Prowlarr: https://hub.crowdsec.net/author/schiz0phr3ne/collections/prowlarr
+      # Radarr: https://hub.crowdsec.net/author/schiz0phr3ne/collections/radarr
+      # Sonarr: https://hub.crowdsec.net/author/schiz0phr3ne/collections/sonarr
+      # sshd: https://hub.crowdsec.net/author/crowdsecurity/collections/sshd
+      # traefik: https://hub.crowdsec.net/author/crowdsecurity/collections/traefik
+      # Adguard: https://hub.crowdsec.net/author/LePresidente/collections/adguardhome
+      # uptime-kuma?: https://hub.crowdsec.net/author/timokoessler/collections/uptime-kuma
+      # Vaultwarden: https://hub.crowdsec.net/author/Dominic-Wagner/collections/vaultwarden
+      # MariaDB?: https://hub.crowdsec.net/author/crowdsecurity/collections/mariadb
+      # PGSQL?: https://hub.crowdsec.net/author/crowdsecurity/collections/pgsql
+
+    volumes:
+      - ${LOGS_FOLDER}:/logs:ro # System logs
+      # - /var/log/auth.log:/var/log/auth.log:ro
+      # - /var/log/crowdsec:/var/log/crowdsec:ro
+      - ${CONFIG_FOLDER}/crowdsec/data:/var/lib/crowdsec/data
+      - ${CONFIG_FOLDER}/crowdsec/config:/etc/crowdsec
+    healthcheck:
+      test: ["CMD", "cscli", "version"]
+      interval: 30s
+      retries: 3
+      timeout: 10s
+    ports:
+      - 10808:8080
+    restart: unless-stopped
+  # Crowdsec Traefik Bouncer
+  crowdsec-traefik-bouncer:
+    image: fbonalair/traefik-crowdsec-bouncer
+    container_name: bouncer_traefik
+    networks:
+      - proxy_network
+    environment:
+      - CROWDSEC_BOUNCER_API_KEY=${CROWDSEC_BOUNCER_API_KEY}
+      - CROWDSEC_AGENT_HOST=crowdsec:8080
+      - GIN_MODE=release
+    depends_on:
+      - crowdsec
+    restart: unless-stopped
+
+  # Ofelia - Job scheduler
+  scheduler:
+    container_name: ofelia
+    image: mcuadros/ofelia:latest
+    networks:
+      - docker_sock_network
+      - tachi_network
+    command: daemon --docker
+    environment:
+      - DOCKER_HOST=tcp://socket-proxy:2375
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "ps | awk '{ print $4 }' | grep -c '^/usr/bin/ofelia$' || exit 1",
+        ]
+      interval: 30s
+      retries: 3
+      timeout: 10s
+    labels:
+      - "ofelia.enabled=true"
+    depends_on:
+      - socket-proxy
+    restart: unless-stopped
+
+volumes:
+  geoip:
+    driver: local
+
+networks:
+  proxy_network:
+    # external: true
+    name: proxy_network
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.18.1.0/24
+          gateway: 172.18.1.254
+  auth_network:
+    name: auth_network
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.18.3.0/24
+          gateway: 172.18.3.254
+  docker_sock_network:
+    name: docker_sock_network
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.18.4.0/24
+          gateway: 172.18.4.254
+  monit_network:
+    external: true
